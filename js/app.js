@@ -432,6 +432,449 @@ const one = (selector, root = document) => root.querySelector(selector);
 const many = (selector, root = document) => Array.from(root.querySelectorAll(selector));
 const jobLink = (job, hash = '') => `vacancy.html?id=${encodeURIComponent(job.id)}${hash}`;
 
+// Избранное, сравнение, профиль и история откликов хранятся на устройстве пользователя.
+const STORAGE_KEYS = {
+  favorites: 'fastjob:v1:favorites',
+  compare: 'fastjob:v1:compare',
+  profile: 'fastjob:v1:profile',
+  applications: 'fastjob:v1:applications'
+};
+const MAX_COMPARE = 3;
+const CATALOG_PAGE_SIZE = 5;
+
+function readStored(key, fallback) {
+  try {
+    const value = localStorage.getItem(STORAGE_KEYS[key]);
+    return value === null ? fallback : JSON.parse(value);
+  } catch (error) {
+    return fallback;
+  }
+}
+
+function writeStored(key, value) {
+  try {
+    localStorage.setItem(STORAGE_KEYS[key], JSON.stringify(value));
+    return true;
+  } catch (error) {
+    notify('Не удалось сохранить изменения в браузере. Проверь настройки хранения данных.');
+    return false;
+  }
+}
+
+function validIds(items) {
+  if (!Array.isArray(items)) return [];
+  const set = new Set();
+  for (const id of items) {
+    if (typeof id === 'string' && jobs.some(job => job.id === id)) set.add(id);
+  }
+  return [...set];
+}
+
+function favoriteIds() { return validIds(readStored('favorites', [])); }
+function comparisonIds() { return validIds(readStored('compare', [])); }
+function applicationItems() {
+  const value = readStored('applications', []);
+  if (!Array.isArray(value)) return [];
+  return value.filter(item => item && typeof item.jobId === 'string' && jobs.some(job => job.id === item.jobId) && typeof item.date === 'string');
+}
+
+function savedProfile() {
+  const data = readStored('profile', null);
+  return data && typeof data === 'object' && !Array.isArray(data) ? data : null;
+}
+
+function escapeHTML(value) {
+  return String(value).replace(/[&<>"']/g, character => ({
+    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+  }[character]));
+}
+
+let noticeTimer;
+function notify(message) {
+  let element = one('#siteNotice');
+  if (!element) {
+    element = document.createElement('div');
+    element.id = 'siteNotice';
+    element.className = 'site-notice';
+    element.setAttribute('role', 'status');
+    element.setAttribute('aria-live', 'polite');
+    document.body.appendChild(element);
+  }
+  element.textContent = message;
+  element.classList.add('is-visible');
+  clearTimeout(noticeTimer);
+  noticeTimer = setTimeout(() => element.classList.remove('is-visible'), 3200);
+}
+
+function favoriteButton(job) {
+  const isSaved = favoriteIds().includes(job.id);
+  return `<button type="button" class="btn btn-outline-secondary btn-sm save-button${isSaved ? ' is-active' : ''}" data-favorite-id="${job.id}" aria-pressed="${isSaved}" aria-label="${isSaved ? 'Убрать из избранного' : 'Добавить в избранное'}: ${escapeHTML(job.title)}">${isSaved ? '♥ В избранном' : '♡ В избранное'}</button>`;
+}
+
+function compareButton(job) {
+  const selected = comparisonIds().includes(job.id);
+  return `<button type="button" class="btn btn-outline-secondary btn-sm compare-button${selected ? ' is-active' : ''}" data-compare-id="${job.id}" aria-pressed="${selected}">${selected ? '✓ В сравнении' : '⇄ Сравнить'}</button>`;
+}
+
+// Панель сравнения показывается только после добавления вакансии.
+// Повторное добавление продлевает её показ ещё на 10 секунд.
+let comparisonDockVisible = false;
+let comparisonDockTimer;
+
+function showComparisonDockTemporarily() {
+  clearTimeout(comparisonDockTimer);
+  comparisonDockVisible = true;
+  updateSavedButtons();
+  comparisonDockTimer = setTimeout(() => {
+    comparisonDockVisible = false;
+    updateSavedButtons();
+  }, 10000);
+}
+
+function updateSavedButtons() {
+  const favorites = favoriteIds();
+  const compared = comparisonIds();
+  many('[data-favorite-id]').forEach(button => {
+    const selected = favorites.includes(button.dataset.favoriteId);
+    button.classList.toggle('is-active', selected);
+    button.setAttribute('aria-pressed', String(selected));
+    button.textContent = selected ? '♥ В избранном' : '♡ В избранное';
+    const job = jobs.find(item => item.id === button.dataset.favoriteId);
+    if (job) button.setAttribute('aria-label', `${selected ? 'Убрать из избранного' : 'Добавить в избранное'}: ${job.title}`);
+  });
+  many('[data-compare-id]').forEach(button => {
+    const selected = compared.includes(button.dataset.compareId);
+    button.classList.toggle('is-active', selected);
+    button.setAttribute('aria-pressed', String(selected));
+    button.textContent = selected ? '✓ В сравнении' : '⇄ Сравнить';
+  });
+  many('[data-favorites-count]').forEach(node => {
+    node.textContent = String(favorites.length);
+    node.hidden = favorites.length === 0;
+  });
+  const dock = one('#comparisonDock');
+  if (dock) {
+    dock.hidden = !comparisonDockVisible || compared.length === 0 || Boolean(one('#compareTable'));
+    const count = one('#comparisonDockCount');
+    if (count) count.textContent = String(compared.length);
+  }
+  const profileFavorites = one('#profileFavoriteCount');
+  if (profileFavorites) profileFavorites.textContent = String(favorites.length);
+  const profileApplications = one('#profileApplicationCount');
+  if (profileApplications) profileApplications.textContent = String(applicationItems().length);
+}
+
+function initSavedActions() {
+  const dock = document.createElement('div');
+  dock.id = 'comparisonDock';
+  dock.className = 'comparison-dock';
+  dock.innerHTML = '<span>В сравнении <strong id="comparisonDockCount">0</strong> из 3</span><a href="compare.html" class="btn btn-primary btn-sm">Сравнить</a>';
+  dock.hidden = true;
+  document.body.appendChild(dock);
+  updateSavedButtons();
+
+  document.addEventListener('click', event => {
+    const favorite = event.target.closest('[data-favorite-id]');
+    const compare = event.target.closest('[data-compare-id]');
+    const erase = event.target.closest('[data-delete-application]');
+    if (favorite) {
+      const id = favorite.dataset.favoriteId;
+      if (!jobs.some(job => job.id === id)) return;
+      const ids = favoriteIds();
+      const selected = ids.includes(id);
+      if (writeStored('favorites', selected ? ids.filter(x => x !== id) : [...ids, id])) {
+        updateSavedButtons();
+        renderFavorites();
+        notify(selected ? 'Вакансия убрана из избранного' : 'Вакансия добавлена в избранное');
+      }
+    } else if (compare) {
+      const id = compare.dataset.compareId;
+      if (!jobs.some(job => job.id === id)) return;
+      const ids = comparisonIds();
+      const selected = ids.includes(id);
+      if (!selected && ids.length >= MAX_COMPARE) {
+        notify('Можно сравнить не больше трёх вакансий. Убери одну из выбранных.');
+        return;
+      }
+      if (writeStored('compare', selected ? ids.filter(x => x !== id) : [...ids, id])) {
+        renderCompare();
+        updateSavedButtons();
+        if (!selected) showComparisonDockTemporarily();
+        notify(selected ? 'Вакансия убрана из сравнения' : 'Вакансия добавлена к сравнению');
+      }
+    } else if (erase) {
+      const jobId = erase.dataset.deleteApplication;
+      if (writeStored('applications', applicationItems().filter(item => item.jobId !== jobId))) {
+        renderApplications();
+        updateSavedButtons();
+        notify('Запись удалена из истории откликов');
+      }
+    }
+  });
+  window.addEventListener('storage', () => {
+    renderFavorites(); renderCompare(); renderApplications(); updateSavedButtons();
+  });
+}
+
+function renderFavorites() {
+  const target = one('#favoritesList');
+  if (!target) return;
+  const favorites = favoriteIds().map(id => jobs.find(job => job.id === id)).filter(Boolean);
+  target.innerHTML = favorites.map(job => `<div class="col-12 col-lg-6">${jobCard(job, true)}</div>`).join('');
+  one('#favoritesEmpty').hidden = favorites.length !== 0;
+  one('#favoritesSummary').textContent = favorites.length ? `${favorites.length} ${plural(favorites.length, ['вакансия сохранена', 'вакансии сохранены', 'вакансий сохранено'])}` : '';
+  updateSavedButtons();
+}
+
+function renderCompare() {
+  const table = one('#compareTable');
+  if (!table) return;
+  const selected = comparisonIds().map(id => jobs.find(job => job.id === id)).filter(Boolean);
+  one('#compareEmpty').hidden = selected.length !== 0;
+  one('#compareContent').hidden = selected.length === 0;
+  if (!selected.length) { table.innerHTML = ''; return; }
+  one('#compareHint').textContent = selected.length < 2 ? 'Добавь ещё одну вакансию, чтобы увидеть отличия.' : `${selected.length} ${plural(selected.length, ['вакансия', 'вакансии', 'вакансий'])} для сравнения`;
+  const cells = (fn) => selected.map(job => `<td>${fn(job)}</td>`).join('');
+  const row = (title, fn) => `<tr><th scope="row">${title}</th>${cells(fn)}</tr>`;
+  table.innerHTML = `<thead><tr><th scope="col">Параметры</th>${selected.map(job => `<th scope="col"><div class="comparison-company">${escapeHTML(job.company)}</div><a class="comparison-job-link" href="${jobLink(job)}">${escapeHTML(job.title)}</a><div class="mt-3"><button class="btn btn-outline-secondary btn-sm" type="button" data-compare-id="${job.id}">Убрать</button></div></th>`).join('')}</tr></thead><tbody>
+    ${row('Зарплата', job => `<strong>${escapeHTML(job.salaryText)}</strong>`)}
+    ${row('Город', job => escapeHTML(job.city))}
+    ${row('Формат', job => escapeHTML(job.format))}
+    ${row('Направление', job => escapeHTML(job.direction))}
+    ${row('Занятость', job => escapeHTML(job.employment))}
+    ${row('Рейтинг', job => `<span class="review-card__stars">★</span> ${employerRatings[job.id].score.toFixed(1)}`)}
+    ${row('Ключевые навыки', job => escapeHTML(job.skills.join(', ')))}
+    ${row('Требования', job => `<ul class="comparison-list">${job.requirements.map(item => `<li>${escapeHTML(item)}</li>`).join('')}</ul>`)}
+    ${row('Условия', job => `<ul class="comparison-list">${job.conditions.map(item => `<li>${escapeHTML(item)}</li>`).join('')}</ul>`)}
+    ${row('Действие', job => `<a class="btn btn-primary btn-sm" href="${jobLink(job, '#apply')}">Откликнуться</a>`)}
+  </tbody>`;
+  updateSavedButtons();
+}
+
+function initComparison() {
+  const clear = one('#clearCompare');
+  if (clear) clear.addEventListener('click', () => {
+    if (writeStored('compare', [])) { renderCompare(); updateSavedButtons(); }
+  });
+  renderCompare();
+}
+
+function renderApplications() {
+  const target = one('#applicationsList');
+  if (!target) return;
+  const applications = applicationItems().slice().sort((a, b) => new Date(b.date) - new Date(a.date));
+  target.innerHTML = applications.map(item => {
+    const job = jobs.find(j => j.id === item.jobId);
+    const date = new Date(item.date);
+    const formatted = Number.isNaN(date.getTime()) ? 'Недавно' : new Intl.DateTimeFormat('ru-RU', {dateStyle: 'medium', timeStyle: 'short'}).format(date);
+    return `<div class="col-12"><article class="surface p-4 application-history-card"><div class="d-flex justify-content-between gap-3 align-items-start flex-wrap"><div><span class="history-status mb-2">✓ Отклик оформлен</span><h2 class="h5 mb-2"><a href="${jobLink(job)}" class="text-decoration-none">${escapeHTML(job.title)}</a></h2><p class="text-secondary mb-2">${escapeHTML(job.company)} · ${escapeHTML(job.city)}</p><div class="small text-secondary">${escapeHTML(formatted)}</div></div><div class="d-flex gap-2 flex-wrap"><a class="btn btn-outline-primary btn-sm" href="${jobLink(job)}">Открыть вакансию</a><button type="button" class="btn btn-outline-secondary btn-sm" data-delete-application="${job.id}">Удалить запись</button></div></div></article></div>`;
+  }).join('');
+  one('#applicationsEmpty').hidden = applications.length !== 0;
+  one('#clearApplications').hidden = applications.length === 0;
+  one('#applicationsSummary').textContent = applications.length ? `${applications.length} ${plural(applications.length, ['отклик', 'отклика', 'откликов'])}` : '';
+}
+
+function initApplications() {
+  const clear = one('#clearApplications');
+  if (clear) clear.addEventListener('click', () => {
+    if (!confirm('Удалить все записи из истории откликов?')) return;
+    if (writeStored('applications', [])) { renderApplications(); updateSavedButtons(); }
+  });
+  renderApplications();
+}
+
+function safeProfileURL(value) {
+  try {
+    const url = new URL(value);
+    return ['https:', 'http:'].includes(url.protocol) ? url.href : null;
+  } catch (error) { return null; }
+}
+
+function profileInitials(name) {
+  const parts = String(name || '').trim().split(/\s+/).filter(Boolean);
+  if (!parts.length) return '?';
+  return (parts[0][0] + (parts.length > 1 ? parts[1][0] : '')).toLocaleUpperCase('ru-RU');
+}
+
+function setProfileAvatar(image, initials, data) {
+  const safePhoto = typeof data.photo === 'string' && /^data:image\/(?:jpeg|png|webp);base64,/.test(data.photo) ? data.photo : '';
+  initials.textContent = profileInitials(data.name);
+  image.hidden = !safePhoto;
+  if (safePhoto) image.src = safePhoto;
+  else image.removeAttribute('src');
+}
+
+function renderProfileOverview() {
+  if (!one('#profileOverview')) return;
+  const data = savedProfile() || {};
+  const get = field => typeof data[field] === 'string' ? data[field].trim() : '';
+  const name = get('name');
+  one('#profileDisplayName').textContent = name || 'Мой профиль';
+  one('#profileDisplayPosition').textContent = get('position') || 'Добавьте информацию о себе';
+  one('#profileDisplayLevel').textContent = get('level') || 'Соискатель';
+  one('#profileDisplayCity').textContent = get('city');
+  one('#profileDisplayCity').hidden = !get('city');
+  setProfileAvatar(one('#profileAvatarImage'), one('#profileAvatarInitials'), data);
+  const savedTime = one('#profileSavedTime');
+  savedTime.textContent = '';
+  if (get('savedAt')) {
+    const date = new Date(data.savedAt);
+    if (!Number.isNaN(date.getTime())) savedTime.textContent = `Обновлено ${new Intl.DateTimeFormat('ru-RU', {dateStyle: 'medium'}).format(date)}`;
+  }
+  one('#profileEditButton').textContent = name ? 'Редактировать профиль' : 'Заполнить профиль';
+  const about = one('#profileViewAbout');
+  about.textContent = get('about') || 'Добавьте несколько слов о себе, своём опыте и карьерных целях.';
+  about.classList.toggle('profile-placeholder', !get('about'));
+
+  const skills = get('skills').split(',').map(item => item.trim()).filter(Boolean);
+  const skillsRoot = one('#profileViewSkills');
+  skillsRoot.replaceChildren();
+  if (skills.length) {
+    skills.forEach(text => {
+      const tag = document.createElement('span');
+      tag.className = 'profile-skills__tag';
+      tag.textContent = text;
+      skillsRoot.appendChild(tag);
+    });
+  } else {
+    const placeholder = document.createElement('span');
+    placeholder.className = 'profile-placeholder';
+    placeholder.textContent = 'Здесь будут ваши навыки.';
+    skillsRoot.appendChild(placeholder);
+  }
+
+  const email = get('email');
+  const emailLink = one('#profileViewEmail');
+  emailLink.hidden = !email;
+  one('#profileEmptyEmail').hidden = Boolean(email);
+  if (email) { emailLink.textContent = email; emailLink.href = `mailto:${email}`; }
+  const phone = get('phone');
+  const phoneLink = one('#profileViewPhone');
+  phoneLink.hidden = !phone;
+  one('#profileEmptyPhone').hidden = Boolean(phone);
+  if (phone) { phoneLink.textContent = phone; phoneLink.href = `tel:${phone.replace(/[^\d+]/g, '')}`; }
+
+  const resumeURL = safeProfileURL(get('resume'));
+  one('#profileResumeReady').hidden = !resumeURL;
+  one('#profileEmptyResume').hidden = Boolean(resumeURL);
+  const resumeLink = one('#profileViewResume');
+  if (resumeURL) resumeLink.href = resumeURL;
+  updateSavedButtons();
+}
+
+function loadProfileEditor(data) {
+  const form = one('#profileForm');
+  for (const field of ['name', 'email', 'phone', 'level', 'resume', 'skills', 'about', 'position', 'city']) {
+    const input = form.elements.namedItem(field);
+    if (input) input.value = data && typeof data[field] === 'string' ? data[field] : '';
+  }
+  form.classList.remove('was-validated');
+  form.elements.namedItem('photo').value = '';
+}
+
+function resizeProfilePhoto(file) {
+  return new Promise((resolve, reject) => {
+    if (!['image/jpeg', 'image/png', 'image/webp'].includes(file.type) || file.size > 5 * 1024 * 1024) {
+      reject(new Error('Выберите фото JPG, PNG или WebP размером до 5 МБ.'));
+      return;
+    }
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error('Не удалось прочитать фотографию.'));
+    reader.onload = () => {
+      const img = new Image();
+      img.onerror = () => reject(new Error('Не удалось открыть фотографию.'));
+      img.onload = () => {
+        const canvas = document.createElement('canvas');
+        canvas.width = canvas.height = 256;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) { reject(new Error('Не удалось обработать фотографию.')); return; }
+        const side = Math.min(img.width, img.height);
+        ctx.drawImage(img, (img.width - side)/2, (img.height - side)/2, side, side, 0, 0, 256, 256);
+        resolve(canvas.toDataURL('image/jpeg', 0.82));
+      };
+      img.src = reader.result;
+    };
+    reader.readAsDataURL(file);
+  });
+}
+
+function initProfile() {
+  const form = one('#profileForm');
+  if (!form) return;
+  let pendingPhoto = savedProfile()?.photo || '';
+  let readingPhoto = false;
+  const editPanel = one('#profileEditPanel');
+  const overview = one('#profileOverview');
+  const editButton = one('#profileEditButton');
+  const photoInput = one('#profilePhoto');
+  const removePhoto = one('#profileRemovePhoto');
+  const saveButton = form.querySelector('button[type="submit"]');
+
+  const showEditorPhoto = () => {
+    const data = {name: form.elements.namedItem('name').value, photo: pendingPhoto};
+    setProfileAvatar(one('#profileEditImage'), one('#profileEditInitials'), data);
+    removePhoto.hidden = !pendingPhoto;
+  };
+  const openEditor = () => {
+    loadProfileEditor(savedProfile());
+    pendingPhoto = savedProfile()?.photo || '';
+    editPanel.hidden = false;
+    overview.hidden = true;
+    editButton.hidden = true;
+    one('#profileSuccess').hidden = true;
+    showEditorPhoto();
+    editPanel.scrollIntoView({block:'start', behavior:'smooth'});
+    one('#profileName').focus({preventScroll: true});
+  };
+  const closeEditor = () => {
+    if (readingPhoto) return;
+    editPanel.hidden = true;
+    overview.hidden = false;
+    editButton.hidden = false;
+    form.classList.remove('was-validated');
+  };
+  editButton.addEventListener('click', openEditor);
+  one('#profileCancelTop').addEventListener('click', closeEditor);
+  one('#profileCancelBottom').addEventListener('click', closeEditor);
+  one('#profileName').addEventListener('input', showEditorPhoto);
+  removePhoto.addEventListener('click', () => { pendingPhoto = ''; photoInput.value = ''; showEditorPhoto(); });
+  photoInput.addEventListener('change', async () => {
+    const file = photoInput.files?.[0];
+    if (!file) return;
+    readingPhoto = true;
+    saveButton.disabled = true;
+    try {
+      pendingPhoto = await resizeProfilePhoto(file);
+      showEditorPhoto();
+    } catch (error) {
+      notify(error.message || 'Не удалось обработать фотографию.');
+    } finally {
+      readingPhoto = false;
+      saveButton.disabled = false;
+      photoInput.value = '';
+    }
+  });
+  form.addEventListener('submit', event => {
+    event.preventDefault();
+    form.classList.add('was-validated');
+    if (!form.checkValidity()) { form.reportValidity(); return; }
+    if (readingPhoto) return;
+    const data = {savedAt: new Date().toISOString()};
+    for (const field of ['name', 'email', 'phone', 'level', 'resume', 'skills', 'about', 'position', 'city']) {
+      data[field] = form.elements.namedItem(field).value.trim();
+    }
+    if (pendingPhoto) data.photo = pendingPhoto;
+    if (writeStored('profile', data)) {
+      closeEditor();
+      renderProfileOverview();
+      one('#profileSuccess').hidden = false;
+      one('#profileSuccess').scrollIntoView({block:'nearest', behavior:'smooth'});
+    }
+  });
+  renderProfileOverview();
+}
+
+
 function avatar(job) {
   return `<span class="company-logo company-logo--${job.logo}" aria-hidden="true">${job.initials}</span>`;
 }
@@ -466,11 +909,13 @@ function jobCard(job, compact = false) {
       <div class="d-flex flex-wrap gap-2 mb-3">
         ${job.skills.slice(0, 3).map(skill => `<span class="skill-tag">${skill}</span>`).join('')}
       </div>
-      <div class="d-flex flex-wrap gap-2 align-items-center">
+      <div class="d-flex flex-wrap gap-2 align-items-center job-card__actions">
         <a class="btn btn-primary btn-sm px-3" href="${jobLink(job, '#apply')}">Откликнуться</a>
         <button type="button" class="btn btn-outline-secondary btn-sm px-3" data-bs-toggle="modal" data-bs-target="#jobPreviewModal" data-job-id="${job.id}">Быстрый просмотр</button>
-        <span class="small text-secondary ms-auto">${job.posted}</span>
+        ${favoriteButton(job)}
+        ${compareButton(job)}
       </div>
+      <div class="small text-secondary job-card__posted mt-2">${job.posted}</div>
     </div>
   </article>`;
 }
@@ -500,14 +945,20 @@ function initCatalog() {
   const empty = one('#emptyResults');
   const count = one('#resultCount');
   const reset = one('#resetFilters');
-  const params = new URLSearchParams(window.location.search);
-  queryInput.value = params.get('q') || '';
-  direction.value = params.get('direction') || '';
-  city.value = params.get('city') || '';
-  format.value = params.get('format') || '';
-  minSalary.value = params.get('salary') || '';
+  const pager = one('#catalogPagination');
+  let currentPage = 1;
 
-  function render() {
+  function readParams() {
+    const params = new URLSearchParams(window.location.search);
+    queryInput.value = params.get('q') || '';
+    direction.value = params.get('direction') || '';
+    city.value = params.get('city') || '';
+    format.value = params.get('format') || '';
+    minSalary.value = params.get('salary') || '';
+    sort.value = params.get('sort') || 'relevance';
+    currentPage = Math.max(1, Math.min(100, Number.parseInt(params.get('page'), 10) || 1));
+  }
+  function render(pushHistory = false) {
     const q = queryInput.value.trim().toLocaleLowerCase('ru');
     const d = direction.value;
     const f = format.value;
@@ -520,25 +971,55 @@ function initCatalog() {
     if (sort.value === 'salary-desc') filtered.sort((a, b) => b.salary - a.salary);
     if (sort.value === 'salary-asc') filtered.sort((a, b) => a.salary - b.salary);
     if (sort.value === 'rating-desc') filtered.sort((a, b) => employerRatings[b.id].score - employerRatings[a.id].score);
-    target.innerHTML = filtered.map(job => jobCard(job)).join('');
+
+    const totalPages = Math.max(1, Math.ceil(filtered.length / CATALOG_PAGE_SIZE));
+    currentPage = Math.min(Math.max(1, currentPage), totalPages);
+    const currentJobs = filtered.slice((currentPage - 1) * CATALOG_PAGE_SIZE, currentPage * CATALOG_PAGE_SIZE);
+    target.innerHTML = currentJobs.map(job => jobCard(job)).join('');
     count.textContent = `${filtered.length} ${plural(filtered.length, ['вакансия', 'вакансии', 'вакансий'])}`;
     empty.hidden = filtered.length !== 0;
+    const showPages = filtered.length > CATALOG_PAGE_SIZE;
+    pager.hidden = !showPages;
+    if (showPages) {
+      let html = `<ul class="pagination justify-content-center align-items-center flex-wrap gap-1 mb-0">`;
+      html += `<li class="page-item"><button class="page-link" type="button" data-catalog-page="${currentPage-1}" ${currentPage === 1 ? 'disabled' : ''} aria-label="Предыдущая страница">‹</button></li>`;
+      for (let i = 1; i <= totalPages; i++) {
+        html += `<li class="page-item${i === currentPage ? ' active' : ''}"><button class="page-link" type="button" data-catalog-page="${i}" ${i === currentPage ? 'aria-current="page"' : ''}>${i}</button></li>`;
+      }
+      html += `<li class="page-item"><button class="page-link" type="button" data-catalog-page="${currentPage+1}" ${currentPage === totalPages ? 'disabled' : ''} aria-label="Следующая страница">›</button></li></ul>`;
+      pager.innerHTML = html;
+    } else pager.innerHTML = '';
+    updateSavedButtons();
+
     const next = new URLSearchParams();
     if (q) next.set('q', queryInput.value.trim());
     if (d) next.set('direction', d);
     if (f) next.set('format', f);
     if (c) next.set('city', c);
     if (s) next.set('salary', String(s));
-    history.replaceState(null, '', `catalog.html${next.size ? '?' + next.toString() : ''}`);
+    if (sort.value !== 'relevance') next.set('sort', sort.value);
+    if (currentPage > 1) next.set('page', String(currentPage));
+    const url = `catalog.html${next.size ? '?' + next.toString() : ''}`;
+    if (pushHistory) history.pushState(null, '', url);
+    else history.replaceState(null, '', url);
   }
 
-  one('#catalogSearchForm').addEventListener('submit', event => { event.preventDefault(); render(); });
-  [direction, city, minSalary, format, sort].forEach(el => el.addEventListener('change', render));
+  one('#catalogSearchForm').addEventListener('submit', event => { event.preventDefault(); currentPage = 1; render(); });
+  [direction, city, minSalary, format, sort].forEach(el => el.addEventListener('change', () => { currentPage = 1; render(); }));
+  queryInput.addEventListener('search', () => { currentPage = 1; render(); });
   reset.addEventListener('click', () => {
     queryInput.value = ''; direction.value = ''; city.value = ''; minSalary.value = ''; format.value = ''; sort.value = 'relevance';
-    render();
+    currentPage = 1; render();
   });
-  render();
+  pager.addEventListener('click', event => {
+    const button = event.target.closest('[data-catalog-page]');
+    if (!button || button.disabled) return;
+    currentPage = Number(button.dataset.catalogPage);
+    render(true);
+    one('.results-toolbar').scrollIntoView({behavior: 'smooth', block: 'start'});
+  });
+  window.addEventListener('popstate', () => { readParams(); render(); });
+  readParams(); render();
 }
 
 function plural(value, options) {
@@ -579,6 +1060,11 @@ function initVacancy() {
   one('#vacancyConditions').innerHTML = renderList(job.conditions);
   one('#vacancySkills').innerHTML = job.skills.map(skill => `<span class="skill-tag">${skill}</span>`).join('');
   one('#applicationJob').value = job.title;
+
+  many('[data-favorite-id]').filter(button => button.closest('article')).forEach(button => button.dataset.favoriteId = job.id);
+  many('[data-compare-id]').filter(button => button.closest('article')).forEach(button => button.dataset.compareId = job.id);
+  updateSavedButtons();
+
   const form = one('#applicationForm');
   const intro = one('#applicationIntro');
   const success = one('#applicationSuccess');
@@ -586,17 +1072,26 @@ function initVacancy() {
   const successSummary = one('#applicationSuccessSummary');
   const editButton = one('#editApplication');
 
+  const profile = savedProfile();
+  if (profile) {
+    const mapping = {name: '#appName', email: '#appEmail', phone: '#appPhone', level: '#appLevel', resume: '#appResume'};
+    for (const [key, selector] of Object.entries(mapping)) {
+      if (typeof profile[key] !== 'string') continue;
+      one(selector).value = key === 'phone' ? profile[key].replace(/^\+/, '') : profile[key];
+    }
+  }
   form.addEventListener('submit', event => {
     event.preventDefault();
     form.classList.add('was-validated');
-    if (!form.checkValidity()) {
-      form.reportValidity();
-      return;
-    }
+    if (!form.checkValidity()) { form.reportValidity(); return; }
 
+    // При повторном оформлении той же вакансии обновляем дату, не дублируем историю.
+    const entries = applicationItems().filter(item => item.jobId !== job.id);
+    const saved = writeStored('applications', [{jobId: job.id, date: new Date().toISOString()}, ...entries]);
     const firstName = one('#appName').value.trim().split(/\s+/)[0];
     successTitle.textContent = `Спасибо, ${firstName}!`;
-    successSummary.textContent = `Вы оформили анкету на вакансию «${job.title}». Все необходимые данные заполнены - можете продолжить поиск подходящих предложений.`;
+    successSummary.textContent = `Вы оформили анкету на вакансию «${job.title}». Все обязательные данные заполнены - можете продолжить поиск подходящих предложений.`;
+    if (saved) updateSavedButtons();
     intro.hidden = true;
     form.hidden = true;
     success.hidden = false;
@@ -658,5 +1153,5 @@ function initBackToTop() {
 }
 
 document.addEventListener('DOMContentLoaded', () => {
-  initHome(); initDirections(); initCatalog(); initVacancy(); initModal(); initFeedback(); initBackToTop();
+  initSavedActions(); initHome(); initDirections(); initCatalog(); initVacancy(); initModal(); initFeedback(); initBackToTop(); initComparison(); initProfile(); initApplications(); renderFavorites();
 });

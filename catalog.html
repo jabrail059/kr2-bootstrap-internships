@@ -21,8 +21,18 @@
 <li class="nav-item"><a class="nav-link active" aria-current="page" href="catalog.html">Стажировки</a></li>
 <li class="nav-item"><a class="nav-link"  href="directions.html">Направления</a></li>
 <li class="nav-item"><a class="nav-link"  href="contacts.html">Контакты</a></li>
-<li class="nav-item"><a class="nav-link" href="contacts.html#faq">FAQ</a></li></ul>
-        <a class="btn btn-primary mt-3 mt-lg-0 px-4" href="catalog.html">Найти стажировку</a>
+</ul>
+        <div class="navbar-utilities d-flex align-items-center flex-wrap gap-2 mt-3 mt-lg-0">
+          <a class="nav-utility" href="favorites.html" aria-label="Избранные вакансии">♡ <span>Избранное</span><span class="nav-count" data-favorites-count hidden>0</span></a>
+          <div class="dropdown">
+            <button class="btn btn-outline-secondary btn-sm dropdown-toggle nav-cabinet" type="button" data-bs-toggle="dropdown" aria-expanded="false">Мой кабинет</button>
+            <ul class="dropdown-menu dropdown-menu-end">
+              <li><a class="dropdown-item" href="profile.html">Профиль</a></li>
+              <li><a class="dropdown-item" href="applications.html">Мои отклики</a></li>
+              <li><a class="dropdown-item" href="compare.html">Сравнение вакансий</a></li>
+            </ul>
+          </div>
+        </div>
       </div>
     </div>
   </nav>
@@ -63,8 +73,9 @@
         <label class="visually-hidden" for="sortFilter">Сортировка</label>
         <select class="form-select form-select-sm" id="sortFilter" name="sort"><option value="relevance">По соответствию</option><option value="salary-desc">Зарплата: по убыванию</option><option value="salary-asc">Зарплата: по возрастанию</option><option value="rating-desc">По рейтингу работодателя</option></select>
       </div>
-      <div class="alert alert-light border small" role="status">Подбирай вакансии с помощью поиска и фильтров. Чтобы узнать подробности, открой карточку.</div>
+      <div class="alert alert-light border small" role="status">Выбери направление, город и другие параметры, чтобы увидеть подходящие предложения.</div>
       <div id="jobResults" aria-live="polite"></div>
+      <nav class="mt-4" id="catalogPagination" aria-label="Страницы каталога"></nav>
       <div id="emptyResults" class="empty-state" hidden><h3 class="h5 fw-bold">Ничего не найдено</h3><p class="text-secondary mb-0">Попробуй изменить запрос или сбросить фильтры.</p></div>
     </div>
   </div>
@@ -101,7 +112,11 @@
         <ul class="footer-links">
           <li><a href="catalog.html">Все вакансии</a></li>
           <li><a href="index.html#popular">Популярные</a></li>
+          <li><a href="favorites.html">Избранные вакансии</a></li>
+          <li><a href="compare.html">Сравнить вакансии</a></li>
           <li><a href="directions.html">Направления IT</a></li>
+          <li><a href="profile.html">Мой профиль</a></li>
+          <li><a href="applications.html">История откликов</a></li>
           <li><a href="index.html#employer-reviews">Отзывы</a></li>
         </ul>
       </div>
