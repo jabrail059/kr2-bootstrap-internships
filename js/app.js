@@ -710,7 +710,9 @@ function renderProfileOverview() {
   const get = field => typeof data[field] === 'string' ? data[field].trim() : '';
   const name = get('name');
   one('#profileDisplayName').textContent = name || 'Мой профиль';
-  one('#profileDisplayPosition').textContent = get('position') || 'Добавьте информацию о себе';
+  const positionElement = one('#profileDisplayPosition');
+  positionElement.textContent = get('position');
+  positionElement.hidden = !get('position');
   one('#profileDisplayLevel').textContent = get('level') || 'Соискатель';
   one('#profileDisplayCity').textContent = get('city');
   one('#profileDisplayCity').hidden = !get('city');
